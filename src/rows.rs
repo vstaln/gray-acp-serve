@@ -48,6 +48,12 @@ pub fn update(row: &Value, cwd: &Path) -> Option<Value> {
             let mut call = called(row, cwd);
             call["status"] = json!(if failed { "failed" } else { "completed" });
             call["content"] = result(row);
+            let changes = row["changes"].as_array().cloned().unwrap_or_default();
+            if !changes.is_empty() {
+                let places = changes.iter().filter(|change| change["new"] != "");
+                let places = places.map(|c| json!({"path": c["path"], "line": c["line"]}));
+                call["locations"] = places.collect();
+            }
             call["rawOutput"] = row["output"].clone();
             call
         }
@@ -147,7 +153,17 @@ fn result(row: &Value) -> Value {
     let images = row["images"].as_array().into_iter().flatten();
     let images = images.filter_map(|path| prompt::picture(path.as_str()?));
     let images = images.map(|image| json!({"type": "content", "content": image}));
-    text.into_iter().chain(images).collect()
+    let changes = row["changes"].as_array().into_iter().flatten();
+    let changes = changes.filter(|change| change["new"].is_string());
+    let changes = changes.map(|change| {
+        json!({
+            "type": "diff",
+            "path": change["path"],
+            "oldText": change["old"],
+            "newText": change["new"],
+        })
+    });
+    changes.chain(text).chain(images).collect()
 }
 
 pub fn fenced(text: &str) -> String {
