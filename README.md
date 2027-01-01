@@ -75,6 +75,13 @@ python3 scripts/acp-smoke.py target/debug/gray-acp "Say only the word OK"
 SMOKE_CANCEL=1 python3 scripts/acp-smoke.py target/debug/gray-acp "Count to 500"
 ```
 
+## Tool calls
+
+Gray does its work with shell commands. Each one is read before it is shown, so
+the editor gets its kind (read, search, edit, delete, move, fetch or execute),
+a short title, and the files and lines it touches. Output is shown while the
+command runs, and pictures a tool returns are shown as pictures.
+
 ## Limits (v1, by design)
 
 - **Questions offer their choices only.** A question that wants typed text or

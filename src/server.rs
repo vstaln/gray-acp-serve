@@ -218,7 +218,7 @@ impl Server {
             };
             if replay {
                 for item in history["items"].as_array().into_iter().flatten() {
-                    for update in rows::replay(item) {
+                    for update in rows::replay(item, &cwd) {
                         wire::session_update(&mut server.out, &sid, update);
                     }
                 }
@@ -464,6 +464,7 @@ impl Server {
                 if row["type"] == "text" {
                     chat.failed = None;
                 }
+                let cwd = chat.cwd.clone();
                 let mut ours = self.waits.values().filter(|w| w.chat == sid);
                 let said = match ours.any(|w| matches!(w.what, What::Prompt { command: true, .. }))
                 {
@@ -471,7 +472,7 @@ impl Server {
                     false => None,
                 };
                 let said = said.map(|text| rows::chunk("agent_message_chunk", &text));
-                if let Some(update) = said.or_else(|| rows::update(&row)) {
+                if let Some(update) = said.or_else(|| rows::update(&row, &cwd)) {
                     wire::session_update(&mut self.out, sid, update);
                 }
             }
