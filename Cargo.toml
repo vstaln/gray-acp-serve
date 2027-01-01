@@ -14,7 +14,10 @@ name = "gray-acp"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23.1"
 serde_json = "1.0"
+tempfile = "3.27.0"
+url = "2.5.9"
 uuid = { version = "1", features = ["v4"] }
 
 [profile.release]

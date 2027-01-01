@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
+use crate::prompt;
+
 pub fn update(row: &Value) -> Option<Value> {
     let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty());
     Some(match row["type"].as_str()? {
@@ -44,7 +46,16 @@ pub fn replay(item: &Value) -> Vec<Value> {
         _ => vec![chunk(kind, text)],
     };
     match item["kind"].as_str().unwrap_or_default() {
-        "user" | "relay" => said("user_message_chunk"),
+        "user" | "relay" => {
+            let paths = item["attachments"].as_array().into_iter().flatten();
+            let pictures = paths.filter_map(|path| prompt::picture(path.as_str()?));
+            let pictures = pictures
+                .map(|picture| json!({"sessionUpdate": "user_message_chunk", "content": picture}));
+            said("user_message_chunk")
+                .into_iter()
+                .chain(pictures)
+                .collect()
+        }
         "text" => said("agent_message_chunk"),
         "thinking" => said("agent_thought_chunk"),
         "compacted" => vec![chunk("agent_thought_chunk", "(context compacted)")],

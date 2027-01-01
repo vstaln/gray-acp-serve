@@ -11,7 +11,7 @@ as `session/update` notifications.
 
 | Method | Behavior |
 |---|---|
-| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, no image/audio/embedded-context prompts, no client MCP forwarding), `authMethods: []` |
+| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, pictures and attached files, no audio, no client MCP forwarding), `authMethods: []` |
 | `authenticate` | Acknowledged (`{}`) — gray's own auth lives in `~/.gray` |
 | `session/new` | `{cwd, mcpServers}` → `{sessionId}` (`acp-<uuid>`); `cwd` is the folder the chat works in; `mcpServers` are accepted and ignored |
 | `session/prompt` | `{sessionId, prompt:[blocks]}` → runs the turn, streams `agent_message_chunk` / `agent_thought_chunk` / `tool_call`+`tool_call_update`, replies `{stopReason, usage?}` |
@@ -81,7 +81,7 @@ SMOKE_CANCEL=1 python3 scripts/acp-smoke.py target/debug/gray-acp "Count to 500"
   several choices at once takes one choice.
 - **No fs/terminal client capabilities.** gray uses its own tools against
   `cwd`; client-side `fs/*`/`terminal/*` requests are never made.
-- **Text-ish prompts only.** `image`/`audio` blocks are dropped
-  (capabilities refuse them); `resource`/`resource_link` degrade to text.
+- **Pictures, PDFs and text files.** Sound and other binary files are refused
+  with an error. A linked file is named by its path, and Gray opens it itself.
 - **`session/prompt` errors are JSON-RPC errors**, not `stopReason`s —
   except cancellation, which is `stopReason: "cancelled"`.
