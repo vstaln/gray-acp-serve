@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use tempfile::TempPath;
 use url::Url;
 
+use crate::rows;
+
 const PICTURES: [(&str, &str); 5] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -42,7 +44,8 @@ pub fn read(blocks: &Value) -> Result<Prompt, String> {
                 let uri = held["uri"].as_str().unwrap_or_default();
                 if let Some(body) = held["text"].as_str() {
                     prompt.point(uri);
-                    files.push_str(&attached(&place(uri).0, body));
+                    let (shown, body) = (place(uri).0, rows::fenced(body));
+                    files.push_str(&format!("\n\nAttached `{shown}`:\n{body}"));
                 } else {
                     let data = held["blob"].as_str().unwrap_or_default();
                     prompt.keep(data, held["mimeType"].as_str().unwrap_or_default())?;
@@ -112,17 +115,6 @@ fn place(uri: &str) -> (String, Option<PathBuf>) {
         None => path.display().to_string(),
     };
     (shown, Some(path))
-}
-
-fn attached(name: &str, body: &str) -> String {
-    let mut fence = "```".to_string();
-    while body.contains(&fence) {
-        fence.push('`');
-    }
-    format!(
-        "\n\nAttached `{name}`:\n{fence}\n{}\n{fence}",
-        body.trim_end_matches('\n')
-    )
 }
 
 pub fn media_type(path: &Path) -> Option<&'static str> {

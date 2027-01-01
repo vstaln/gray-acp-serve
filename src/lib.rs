@@ -17,4 +17,5 @@ pub mod names;
 pub mod prompt;
 pub mod rows;
 pub mod server;
+pub mod tools;
 pub mod wire;

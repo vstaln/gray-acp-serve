@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::prompt;
+use crate::tools;
 
-pub fn update(row: &Value) -> Option<Value> {
+pub fn update(row: &Value, cwd: &Path) -> Option<Value> {
     let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty());
     Some(match row["type"].as_str()? {
         "text" => chunk("agent_message_chunk", text("delta")?),
@@ -16,30 +18,44 @@ pub fn update(row: &Value) -> Option<Value> {
             "used": row["usage"]["total_tokens"].as_u64()?,
             "size": row["context_window"].as_u64()?,
         }),
-        "tool_start" => json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": row["id"],
-            "title": row["name"],
-            "kind": "other",
-            "status": "pending",
-        }),
-        "tool_call" => json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": row["id"],
-            "title": title(row),
-            "status": "in_progress",
-        }),
-        "tool_result" => json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": row["id"],
-            "status": if row["is_error"] == true { "failed" } else { "completed" },
-            "rawOutput": row["output"],
-        }),
+        "tool_start" => {
+            let shell = row["name"] == "bash";
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": row["id"],
+                "title": if shell { json!("Command") } else { row["name"].clone() },
+                "kind": if shell { "execute" } else { "other" },
+                "status": "pending",
+            })
+        }
+        "tool_call" => {
+            let mut call = called(row, cwd);
+            call["status"] = json!("in_progress");
+            call["rawInput"] = row["args"].clone();
+            call
+        }
+        "tool_output" => {
+            let lines = row["lines"].as_array()?.iter();
+            let lines = lines.filter_map(Value::as_str).collect::<Vec<_>>();
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": row["id"],
+                "content": [text_content(&fenced(&lines.join("\n")))],
+            })
+        }
+        "tool_result" => {
+            let failed = row["is_error"] == true;
+            let mut call = called(row, cwd);
+            call["status"] = json!(if failed { "failed" } else { "completed" });
+            call["content"] = result(row);
+            call["rawOutput"] = row["output"].clone();
+            call
+        }
         _ => return None,
     })
 }
 
-pub fn replay(item: &Value) -> Vec<Value> {
+pub fn replay(item: &Value, cwd: &Path) -> Vec<Value> {
     let text = item["text"].as_str().unwrap_or_default();
     let said = |kind: &str| match text.trim() {
         "" => Vec::new(),
@@ -64,7 +80,7 @@ pub fn replay(item: &Value) -> Vec<Value> {
             let steps = steps.into_iter().filter_map(|step| {
                 let mut row = item.clone();
                 row["type"] = json!(step);
-                update(&row)
+                update(&row, cwd)
             });
             steps.collect()
         }
@@ -106,11 +122,40 @@ pub fn chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 }
 
-fn title(row: &Value) -> Value {
-    match row["args"]["command"].as_str() {
-        Some(command) => json!(command),
-        None => row["name"].clone(),
+fn called(row: &Value, cwd: &Path) -> Value {
+    let name = row["name"].as_str().unwrap_or_default();
+    let look = tools::look(cwd, name, &row["args"]);
+    json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": row["id"],
+        "title": look.title,
+        "kind": look.kind,
+        "locations": tools::locations(&look.places),
+    })
+}
+
+fn result(row: &Value) -> Value {
+    let output = row["output"].as_str().unwrap_or_default();
+    let said = [Some(output), row["exit"].as_str()];
+    let said = said.into_iter().flatten().filter(|text| !text.is_empty());
+    let said = said.collect::<Vec<_>>().join("\n");
+    let text = match (said.is_empty(), row["name"] == "bash") {
+        (true, _) => None,
+        (_, true) => Some(text_content(&fenced(&said))),
+        (_, false) => Some(text_content(&said)),
+    };
+    let images = row["images"].as_array().into_iter().flatten();
+    let images = images.filter_map(|path| prompt::picture(path.as_str()?));
+    let images = images.map(|image| json!({"type": "content", "content": image}));
+    text.into_iter().chain(images).collect()
+}
+
+pub fn fenced(text: &str) -> String {
+    let mut fence = "```".to_string();
+    while text.contains(&fence) {
+        fence.push('`');
     }
+    format!("{fence}\n{}\n{fence}", text.trim_end_matches('\n'))
 }
 
 pub fn usage(usage: &Value) -> Value {

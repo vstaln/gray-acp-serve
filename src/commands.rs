@@ -1,5 +1,7 @@
 use serde_json::{json, Value};
 
+use crate::rows;
+
 const BUILT_IN: [&str; 7] = [
     "context", "compact", "undo", "redo", "retry", "jobs", "reload",
 ];
@@ -38,7 +40,7 @@ pub fn said(row: &Value) -> Option<String> {
         "say" => {
             let text = text(&row["text"]);
             return Some(match text.contains('\n') {
-                true => format!("```\n{text}\n```\n\n"),
+                true => rows::fenced(&text) + "\n\n",
                 false => format!("{text}\n\n"),
             });
         }
@@ -65,7 +67,7 @@ pub fn said(row: &Value) -> Option<String> {
                     spans.map(|span| text(&span["text"])).collect::<String>()
                 });
                 let lines = lines.collect::<Vec<_>>().join("\n");
-                format!("**{}**\n```\n{lines}\n```", text(&page["title"]))
+                format!("**{}**\n{}", text(&page["title"]), rows::fenced(&lines))
             });
             pages.collect()
         }
