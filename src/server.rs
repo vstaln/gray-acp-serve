@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Sender};
 
 use serde_json::{json, Value};
 
+use crate::commands;
 use crate::link::{self, Link};
 use crate::manifest;
 use crate::models::Choice;
@@ -44,13 +45,16 @@ struct Chat {
     stop: Value,
     failed: Option<String>,
     choice: Choice,
+    commands: Vec<Value>,
 }
 
+#[derive(PartialEq)]
 enum What {
-    Prompt,
+    Prompt { command: bool },
     Setup(Value),
     Pick,
     Models,
+    Commands,
 }
 
 struct Wait {
@@ -176,6 +180,7 @@ impl Server {
             stop: Value::Null,
             failed: None,
             choice: Choice::default(),
+            commands: Vec::new(),
         };
         if let Some(link) = self
             .chats
@@ -262,8 +267,13 @@ impl Server {
         if text.trim().is_empty() {
             return Err((INVALID_PARAMS, "the prompt is empty".to_string()));
         }
-        let row = json!({"type": "prompt", "text": text});
-        self.send(sid, id.clone(), What::Prompt, row)
+        let offered = self.chats.get(sid).map(|c| c.commands.as_slice());
+        let command = commands::called(offered.unwrap_or_default(), &text);
+        let row = match command {
+            true => json!({"type": "command", "line": text.trim()}),
+            false => json!({"type": "prompt", "text": text}),
+        };
+        self.send(sid, id.clone(), What::Prompt { command }, row)
     }
 
     fn send(
@@ -303,7 +313,7 @@ impl Server {
         let busy = self
             .waits
             .values()
-            .any(|w| w.chat == sid && matches!(w.what, What::Prompt));
+            .any(|w| w.chat == sid && matches!(w.what, What::Prompt { .. }));
         if !busy {
             return self.send(sid, id.clone(), What::Pick, row);
         }
@@ -315,7 +325,7 @@ impl Server {
         let Some(wait) = self.waits.get(&asked) else {
             return;
         };
-        if matches!(wait.what, What::Prompt) {
+        if matches!(wait.what, What::Prompt { .. }) {
             return self.finish(asked, &row["error"]);
         }
         let Some(wait) = self.waits.remove(&asked) else {
@@ -336,6 +346,8 @@ impl Server {
             What::Setup(mut answer) => {
                 answer["configOptions"] = options;
                 wire::respond(&mut self.out, &wait.request, answer);
+                let row = json!({"type": "list_commands"});
+                let _ = self.send(sid, Value::Null, What::Commands, row);
                 if let Some(provider) = bare {
                     let row = json!({"type": "list_models", "live": true, "provider": provider});
                     let _ = self.send(sid, Value::Null, What::Models, row);
@@ -352,6 +364,14 @@ impl Server {
                 let options = json!({"configOptions": options});
                 wire::respond(&mut self.out, &wait.request, options);
             }
+            What::Commands => {
+                chat.commands = commands::offered(row);
+                let update = json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": chat.commands,
+                });
+                wire::session_update(&mut self.out, sid, update);
+            }
             _ => {
                 if row["status"].is_object() {
                     chat.choice.greet(&row["status"]);
@@ -367,7 +387,7 @@ impl Server {
 
     fn cancel(&mut self, sid: &str) {
         let mut ours = Vec::new();
-        let prompts = |w: &Wait| w.chat == sid && matches!(w.what, What::Prompt);
+        let prompts = |w: &Wait| w.chat == sid && matches!(w.what, What::Prompt { .. });
         for (asked, wait) in self.waits.iter_mut().filter(|(_, w)| prompts(w)) {
             wait.cancelled = true;
             ours.push(*asked);
@@ -441,7 +461,14 @@ impl Server {
                 if row["type"] == "text" {
                     chat.failed = None;
                 }
-                if let Some(update) = rows::update(&row) {
+                let asked = What::Prompt { command: true };
+                let mut ours = self.waits.values().filter(|w| w.chat == sid);
+                let said = match ours.any(|w| w.what == asked) {
+                    true => commands::said(&row),
+                    false => None,
+                };
+                let said = said.map(|text| rows::chunk("agent_message_chunk", &text));
+                if let Some(update) = said.or_else(|| rows::update(&row)) {
                     wire::session_update(&mut self.out, sid, update);
                 }
             }
