@@ -4,12 +4,14 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 
 use serde_json::{json, Value};
+use tempfile::TempPath;
 
 use crate::commands;
 use crate::link::{self, Link};
 use crate::manifest;
 use crate::models::Choice;
 use crate::names;
+use crate::prompt;
 use crate::rows;
 use crate::wire::{self, Msg};
 
@@ -48,9 +50,8 @@ struct Chat {
     commands: Vec<Value>,
 }
 
-#[derive(PartialEq)]
 enum What {
-    Prompt { command: bool },
+    Prompt { command: bool, files: Vec<TempPath> },
     Setup(Value),
     Pick,
     Models,
@@ -263,17 +264,19 @@ impl Server {
 
     fn prompt(&mut self, id: &Value, params: &Value) -> Result<(), Refusal> {
         let sid = params["sessionId"].as_str().unwrap_or_default();
-        let text = prompt_text(&params["prompt"]);
-        if text.trim().is_empty() {
+        let prompt = prompt::read(&params["prompt"]).map_err(|why| (INVALID_PARAMS, why))?;
+        let text = prompt.text.trim();
+        if text.is_empty() && prompt.attachments.is_empty() {
             return Err((INVALID_PARAMS, "the prompt is empty".to_string()));
         }
         let offered = self.chats.get(sid).map(|c| c.commands.as_slice());
-        let command = commands::called(offered.unwrap_or_default(), &text);
+        let command = commands::called(offered.unwrap_or_default(), text);
         let row = match command {
-            true => json!({"type": "command", "line": text.trim()}),
-            false => json!({"type": "prompt", "text": text}),
+            true => json!({"type": "command", "line": text}),
+            false => json!({"type": "prompt", "text": text, "attachments": prompt.attachments}),
         };
-        self.send(sid, id.clone(), What::Prompt { command }, row)
+        let files = prompt.held;
+        self.send(sid, id.clone(), What::Prompt { command, files }, row)
     }
 
     fn send(
@@ -461,9 +464,9 @@ impl Server {
                 if row["type"] == "text" {
                     chat.failed = None;
                 }
-                let asked = What::Prompt { command: true };
                 let mut ours = self.waits.values().filter(|w| w.chat == sid);
-                let said = match ours.any(|w| w.what == asked) {
+                let said = match ours.any(|w| matches!(w.what, What::Prompt { command: true, .. }))
+                {
                     true => commands::said(&row),
                     false => None,
                 };
@@ -479,6 +482,9 @@ impl Server {
         let Some(wait) = self.waits.remove(&asked) else {
             return;
         };
+        if let What::Prompt { files, .. } = wait.what {
+            drop(files);
+        }
         let chat = self.chats.get_mut(&wait.chat);
         let (usage, stop, failed) = match chat {
             Some(chat) => (&chat.usage, &chat.stop, chat.failed.take()),
@@ -598,7 +604,7 @@ fn initialized() -> Value {
         "agentCapabilities": {
             "loadSession": true,
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
-            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
             "mcpCapabilities": {"http": false, "sse": false},
         },
         "authMethods": [],
@@ -614,25 +620,4 @@ fn folder(params: &Value) -> PathBuf {
 
 fn place(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
-}
-
-fn prompt_text(prompt: &Value) -> String {
-    let blocks = prompt.as_array().into_iter().flatten();
-    let parts = blocks.filter_map(|block| match block["type"].as_str()? {
-        "text" => block["text"].as_str().map(str::to_string),
-        "resource" => {
-            let held = &block["resource"];
-            let said = held["text"].as_str().or_else(|| held["uri"].as_str());
-            said.map(str::to_string)
-        }
-        "resource_link" => {
-            let uri = block["uri"].as_str()?;
-            Some(match block["name"].as_str() {
-                Some(name) => format!("{name} ({uri})"),
-                None => uri.to_string(),
-            })
-        }
-        _ => None,
-    });
-    parts.collect::<Vec<_>>().join("\n")
 }
