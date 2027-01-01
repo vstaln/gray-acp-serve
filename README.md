@@ -21,7 +21,8 @@ as `session/update` notifications.
 | `session/resume` | The same without the replay |
 | `session/list` | The 200 latest chats, of `cwd` when given |
 | `session/close` | Stops a running turn and lets go of the chat |
-| `session/fork`, `session/set_*` | `-32601` — not advertised |
+| `session/set_config_option` | `model` and `effort`, offered by `session/new`, `load` and `resume`. As in Gray's own picker, the choice is also the default for new chats |
+| `session/fork`, `session/set_mode` | `-32601` — not advertised |
 
 Sidecar compat: the same loop answers `plugin/manifest` (empty
 tools/hooks/commands manifest, `sidecar_args: ["sidecar"]`),

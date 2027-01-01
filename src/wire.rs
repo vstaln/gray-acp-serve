@@ -118,6 +118,9 @@ pub fn respond(out: &mut impl Write, id: &Value, result: Value) {
 }
 
 pub fn respond_error(out: &mut impl Write, id: &Value, code: i64, message: &str) {
+    if id.is_null() {
+        return;
+    }
     let _ = write_line(
         out,
         &serde_json::json!({"jsonrpc": "2.0", "id": id,

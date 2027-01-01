@@ -9,6 +9,11 @@ pub fn update(row: &Value) -> Option<Value> {
         "thinking" => chunk("agent_thought_chunk", text("delta")?),
         "say" if row["level"] == "warn" => chunk("agent_thought_chunk", text("text")?),
         "compacted" => chunk("agent_thought_chunk", "(context compacted)"),
+        "usage" => json!({
+            "sessionUpdate": "usage_update",
+            "used": row["usage"]["total_tokens"].as_u64()?,
+            "size": row["context_window"].as_u64()?,
+        }),
         "tool_start" => json!({
             "sessionUpdate": "tool_call",
             "toolCallId": row["id"],

@@ -11,6 +11,7 @@
 
 pub mod link;
 pub mod manifest;
+pub mod models;
 pub mod names;
 pub mod rows;
 pub mod server;
