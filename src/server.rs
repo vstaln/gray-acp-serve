@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::link::{self, Link};
 use crate::manifest;
+use crate::models::Choice;
 use crate::names;
 use crate::rows;
 use crate::wire::{self, Msg};
@@ -42,11 +43,20 @@ struct Chat {
     usage: Value,
     stop: Value,
     failed: Option<String>,
+    choice: Choice,
+}
+
+enum What {
+    Prompt,
+    Setup(Value),
+    Pick,
+    Models,
 }
 
 struct Wait {
     chat: String,
     request: Value,
+    what: What,
     cancelled: bool,
     steered: bool,
 }
@@ -130,8 +140,9 @@ impl Server {
             "session/new" => {
                 let sid = format!("acp-{}", uuid::Uuid::new_v4());
                 self.hold(&sid, folder(params), None)?;
-                json!({"sessionId": sid})
+                return self.set_up(id, &sid, json!({"sessionId": sid}));
             }
+            "session/set_config_option" => return self.pick(id, params),
             "session/load" | "session/resume" => {
                 self.reopen(id, params, method == "session/load");
                 return Ok(());
@@ -164,6 +175,7 @@ impl Server {
             usage: Value::Null,
             stop: Value::Null,
             failed: None,
+            choice: Choice::default(),
         };
         if let Some(link) = self
             .chats
@@ -205,9 +217,9 @@ impl Server {
                     }
                 }
             }
-            match server.hold(&sid, cwd, Some(session)) {
-                Ok(()) => wire::respond(&mut server.out, &id, json!({})),
-                Err((code, why)) => wire::respond_error(&mut server.out, &id, code, &why),
+            let held = server.hold(&sid, cwd, Some(session));
+            if let Err((code, why)) = held.and_then(|()| server.set_up(&id, &sid, json!({}))) {
+                wire::respond_error(&mut server.out, &id, code, &why);
             }
         });
     }
@@ -250,24 +262,113 @@ impl Server {
         if text.trim().is_empty() {
             return Err((INVALID_PARAMS, "the prompt is empty".to_string()));
         }
+        let row = json!({"type": "prompt", "text": text});
+        self.send(sid, id.clone(), What::Prompt, row)
+    }
+
+    fn send(
+        &mut self,
+        sid: &str,
+        request: Value,
+        what: What,
+        mut row: Value,
+    ) -> Result<(), Refusal> {
         let asked = self.next();
-        self.open(sid)?
-            .send(json!({"type": "prompt", "id": asked, "text": text}));
-        self.waits.insert(
-            asked,
-            Wait {
-                chat: sid.to_string(),
-                request: id.clone(),
-                cancelled: false,
-                steered: false,
-            },
-        );
+        row["id"] = json!(asked);
+        self.open(sid)?.send(row);
+        let wait = Wait {
+            chat: sid.to_string(),
+            request,
+            what,
+            cancelled: false,
+            steered: false,
+        };
+        self.waits.insert(asked, wait);
         Ok(())
+    }
+
+    fn set_up(&mut self, id: &Value, sid: &str, answer: Value) -> Result<(), Refusal> {
+        let row = json!({"type": "list_models"});
+        self.send(sid, id.clone(), What::Setup(answer), row)
+    }
+
+    fn pick(&mut self, id: &Value, params: &Value) -> Result<(), Refusal> {
+        let text = |key: &str| params[key].as_str().unwrap_or_default();
+        let sid = text("sessionId");
+        let chat = self.chats.get_mut(sid);
+        let chat = chat.ok_or((INVALID_PARAMS, "unknown sessionId".to_string()))?;
+        let row = chat.choice.pick(text("configId"), text("value"));
+        let row = row.ok_or((INVALID_PARAMS, "that choice is not offered".to_string()))?;
+        let options = json!({"configOptions": chat.choice.options()});
+        let busy = self
+            .waits
+            .values()
+            .any(|w| w.chat == sid && matches!(w.what, What::Prompt));
+        if !busy {
+            return self.send(sid, id.clone(), What::Pick, row);
+        }
+        wire::respond(&mut self.out, id, options);
+        self.send(sid, Value::Null, What::Pick, row)
+    }
+
+    fn answered(&mut self, asked: u64, row: &Value) {
+        let Some(wait) = self.waits.get(&asked) else {
+            return;
+        };
+        if matches!(wait.what, What::Prompt) {
+            return self.finish(asked, &row["error"]);
+        }
+        let Some(wait) = self.waits.remove(&asked) else {
+            return;
+        };
+        let sid = wait.chat.as_str();
+        let Some(chat) = self.chats.get_mut(sid) else {
+            return;
+        };
+        if matches!(wait.what, What::Pick) && row["ok"] == true {
+            chat.choice.greet(row);
+        } else if row["catalog"].is_object() {
+            chat.choice.learn(&row["catalog"]);
+        }
+        let options = chat.choice.options();
+        let bare = chat.choice.bare().map(str::to_string);
+        match wait.what {
+            What::Setup(mut answer) => {
+                answer["configOptions"] = options;
+                wire::respond(&mut self.out, &wait.request, answer);
+                if let Some(provider) = bare {
+                    let row = json!({"type": "list_models", "live": true, "provider": provider});
+                    let _ = self.send(sid, Value::Null, What::Models, row);
+                }
+            }
+            What::Pick if row["ok"] != true => {
+                let why = row["error"].as_str().unwrap_or(GONE);
+                wire::respond_error(&mut self.out, &wait.request, INTERNAL, why);
+                for asked in ["status", "list_models"] {
+                    let _ = self.send(sid, Value::Null, What::Models, json!({"type": asked}));
+                }
+            }
+            What::Pick if !wait.request.is_null() => {
+                let options = json!({"configOptions": options});
+                wire::respond(&mut self.out, &wait.request, options);
+            }
+            _ => {
+                if row["status"].is_object() {
+                    chat.choice.greet(&row["status"]);
+                }
+                let update = json!({
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": chat.choice.options(),
+                });
+                wire::session_update(&mut self.out, sid, update);
+            }
+        }
     }
 
     fn cancel(&mut self, sid: &str) {
         let mut ours = Vec::new();
-        for (asked, wait) in self.waits.iter_mut().filter(|(_, w)| w.chat == sid) {
+        let prompts = |w: &Wait| w.chat == sid && matches!(w.what, What::Prompt);
+        for (asked, wait) in self.waits.iter_mut().filter(|(_, w)| prompts(w)) {
             wait.cancelled = true;
             ours.push(*asked);
         }
@@ -289,6 +390,8 @@ impl Server {
             chat.session = Some(session.to_string());
         }
         match row["type"].as_str().unwrap_or_default() {
+            "hello" => chat.choice.greet(&row),
+            "snapshot" => chat.choice.greet(&row["hello"]),
             "turn_start" => {
                 (chat.usage, chat.stop, chat.failed) = (Value::Null, Value::Null, None);
                 let wait = row["req"].as_u64().and_then(|asked| self.waits.get(&asked));
@@ -317,8 +420,7 @@ impl Server {
                 };
                 match self.waits.get_mut(&asked) {
                     Some(wait) if row["steered"] == true => wait.steered = true,
-                    Some(_) => self.finish(asked, &row["error"]),
-                    None => {}
+                    _ => self.answered(asked, &row),
                 }
             }
             "stopped" => self.fail(sid, row["text"].as_str().unwrap_or_default()),
