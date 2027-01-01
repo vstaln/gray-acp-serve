@@ -12,9 +12,11 @@
 //! clients expect it.
 
 use std::io::{BufRead, Write};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Sender;
 
 use serde_json::Value;
+
+use crate::server::Event;
 
 /// One inbound stdio line, classified.
 pub enum Msg {
@@ -25,9 +27,14 @@ pub enum Msg {
         params: Value,
     },
     /// `method`, no `id`: notification, no reply.
-    Notification { method: String, params: Value },
-    /// Client→agent response (this agent originates no requests); ignored.
-    Response,
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Value,
+        result: Value,
+    },
     /// Unparseable line — tolerated, skipped.
     Bad,
     /// stdin closed.
@@ -47,7 +54,10 @@ pub fn classify(v: &Value) -> Msg {
             method: m.to_string(),
             params: v.get("params").cloned().unwrap_or(Value::Null),
         },
-        (None, Some(_)) => Msg::Response,
+        (None, Some(id)) => Msg::Response {
+            id: id.clone(),
+            result: v.get("result").cloned().unwrap_or(Value::Null),
+        },
         _ => Msg::Bad,
     }
 }
@@ -59,8 +69,7 @@ pub fn debug() -> bool {
 
 /// Spawn the stdin reader thread. Sends every parsed line, then one
 /// [`Msg::Eof`] when stdin closes.
-pub fn reader() -> Receiver<Msg> {
-    let (tx, rx) = mpsc::channel();
+pub fn reader(tx: Sender<Event>) {
     let _ = std::thread::Builder::new()
         .name("acp-stdin".into())
         .spawn(move || {
@@ -81,13 +90,12 @@ pub fn reader() -> Receiver<Msg> {
                     Ok(v) => classify(&v),
                     Err(_) => Msg::Bad,
                 };
-                if tx.send(msg).is_err() {
+                if tx.send(Event::Client(msg)).is_err() {
                     return;
                 }
             }
-            let _ = tx.send(Msg::Eof);
+            let _ = tx.send(Event::Client(Msg::Eof));
         });
-    rx
 }
 
 /// Serialize + flush one frame.
@@ -117,19 +125,18 @@ pub fn respond_error(out: &mut impl Write, id: &Value, code: i64, message: &str)
     );
 }
 
-pub fn respond_error_data(out: &mut impl Write, id: &Value, code: i64, message: &str, data: Value) {
-    let _ = write_line(
-        out,
-        &serde_json::json!({"jsonrpc": "2.0", "id": id,
-            "error": {"code": code, "message": message, "data": data}}),
-    );
-}
-
 /// Fire-and-forget notification (e.g. `session/update`).
 pub fn notify(out: &mut impl Write, method: &str, params: Value) {
     let _ = write_line(
         out,
         &serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}),
+    );
+}
+
+pub fn request(out: &mut impl Write, id: &str, method: &str, params: Value) {
+    let _ = write_line(
+        out,
+        &serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
     );
 }
 

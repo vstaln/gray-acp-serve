@@ -7,8 +7,7 @@ Usage:
     scripts/acp-smoke.py [path-to-gray-acp] ["prompt text"]
 
 Environment:
-    GRAY_ACP_GRAY_BIN — forwarded to the child (point at tests/fake-gray.sh
-        to run without live model credentials).
+    GRAY_ACP_GRAY_BIN — the gray binary to use.
     SMOKE_CANCEL=1 — send session/cancel 1s after prompt instead of
         waiting for the turn (exercises cancellation).
 """
