@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-fn folder() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|path| !path.is_empty());
     let home = set("GRAY_HOME").map(PathBuf::from);
     let user = || set("HOME").or_else(|| set("USERPROFILE"));
     let home = home.or_else(|| Some(PathBuf::from(user()?).join(".gray")))?;
-    Some(home.join("acp-serve").join("sessions"))
+    Some(home.join("acp-serve"))
+}
+
+fn folder() -> Option<PathBuf> {
+    Some(home()?.join("sessions"))
 }
 
 fn known(sid: &str) -> bool {

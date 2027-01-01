@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::changes::Watch;
 use crate::server::Event;
 use crate::wire;
 
@@ -62,14 +63,30 @@ impl Link {
             }
             last
         });
-        let (events, chat) = (events.clone(), chat.to_string());
+        let (events, chat, folder) = (events.clone(), chat.to_string(), cwd.to_path_buf());
         std::thread::spawn(move || {
+            let (mut watch, mut tried) = (None, false);
             for said in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let Ok(mut row) = serde_json::from_str::<Value>(&said) else {
                     continue;
                 };
                 if served {
                     row = row["row"].take();
+                }
+                match row["type"].as_str() {
+                    Some("turn_start") => {
+                        if !std::mem::replace(&mut tried, true) {
+                            watch = Watch::new(&folder);
+                        }
+                        if !watch.as_mut().is_some_and(Watch::mark) {
+                            watch = None;
+                        }
+                    }
+                    Some("tool_result") => {
+                        let changes = watch.as_mut().map(Watch::changes);
+                        row["changes"] = json!(changes.unwrap_or_default());
+                    }
+                    _ => {}
                 }
                 if row["type"].is_string() {
                     let chat = chat.clone();

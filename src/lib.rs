@@ -9,6 +9,7 @@
 //! The same loop answers the gray sidecar handshake (`plugin/manifest`,
 //! `plugin/shutdown`) so `gray plugin check` can exercise the binary.
 
+pub mod changes;
 pub mod commands;
 pub mod link;
 pub mod manifest;

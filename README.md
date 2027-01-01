@@ -82,6 +82,13 @@ the editor gets its kind (read, search, edit, delete, move, fetch or execute),
 a short title, and the files and lines it touches. Output is shown while the
 command runs, and pictures a tool returns are shown as pictures.
 
+A command that changes files also shows the change as a diff. The folder is
+compared before and after each command with a private copy of git's index under
+`~/.gray/acp-serve/scratch`, which is deleted when the chat closes. Your own
+repository is only read. There is no diff for ignored files, for files over
+1 MB, outside the repository or folder, in your home folder, in a folder with
+more than 5000 files git does not track, without git, or in a reopened chat.
+
 ## Limits (v1, by design)
 
 - **Questions offer their choices only.** A question that wants typed text or
