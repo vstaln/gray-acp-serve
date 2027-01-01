@@ -33,7 +33,7 @@ pub fn look(cwd: &Path, name: &str, args: &Value) -> Look {
             let said = command.trim().trim_start_matches("kit").trim();
             let plain = tool.trim_start_matches("mcp__").replacen("__", ": ", 1);
             return Look {
-                title: said.replacen(tool, &plain, 1),
+                title: quoted(&said.replacen(tool, &plain, 1)),
                 kind: if *tool == "search" { "search" } else { "other" },
                 places: Vec::new(),
             };
@@ -82,7 +82,7 @@ pub fn look(cwd: &Path, name: &str, args: &Value) -> Look {
         ("edit", names) if !names.is_empty() => format!("Edit {names}"),
         ("delete", names) if !names.is_empty() => format!("Delete {names}"),
         ("execute", _) => said.to_string(),
-        _ => format!("`{}`", said.replace('`', "'")),
+        _ => quoted(said),
     };
     Look {
         title,
@@ -98,6 +98,10 @@ pub fn locations(places: &[(PathBuf, Option<u64>)]) -> Value {
         None => json!({"path": path}),
     });
     places.collect()
+}
+
+fn quoted(text: &str) -> String {
+    format!("`{}`", text.replace('`', "'"))
 }
 
 fn bare<'a>(cwd: &Path, command: &'a str) -> &'a str {
