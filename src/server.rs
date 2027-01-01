@@ -9,6 +9,7 @@ use tempfile::TempPath;
 use crate::commands;
 use crate::link::{self, Link};
 use crate::manifest;
+use crate::mcp;
 use crate::models::Choice;
 use crate::names;
 use crate::prompt;
@@ -48,6 +49,8 @@ struct Chat {
     failed: Option<String>,
     choice: Choice,
     commands: Vec<Value>,
+    servers: Value,
+    failed_servers: Value,
 }
 
 enum What {
@@ -80,6 +83,7 @@ pub struct Server {
     waits: HashMap<u64, Wait>,
     asked: HashMap<String, Asked>,
     count: u64,
+    warned: bool,
 }
 
 pub fn serve() -> i32 {
@@ -92,6 +96,7 @@ pub fn serve() -> i32 {
         waits: HashMap::new(),
         asked: HashMap::new(),
         count: 0,
+        warned: false,
     };
     while let Ok(event) = inbox.recv() {
         match event {
@@ -144,7 +149,7 @@ impl Server {
             "authenticate" => json!({}),
             "session/new" => {
                 let sid = format!("acp-{}", uuid::Uuid::new_v4());
-                self.hold(&sid, folder(params), None)?;
+                self.hold(&sid, params, None)?;
                 return self.set_up(id, &sid, json!({"sessionId": sid}));
             }
             "session/set_config_option" => return self.pick(id, params),
@@ -172,9 +177,9 @@ impl Server {
         Ok(())
     }
 
-    fn hold(&mut self, sid: &str, cwd: PathBuf, session: Option<String>) -> Result<(), Refusal> {
+    fn hold(&mut self, sid: &str, params: &Value, session: Option<String>) -> Result<(), Refusal> {
         let chat = Chat {
-            cwd,
+            cwd: folder(params),
             session,
             link: None,
             usage: Value::Null,
@@ -182,6 +187,8 @@ impl Server {
             failed: None,
             choice: Choice::default(),
             commands: Vec::new(),
+            servers: params["mcpServers"].clone(),
+            failed_servers: json!({}),
         };
         if let Some(link) = self
             .chats
@@ -206,7 +213,7 @@ impl Server {
     }
 
     fn reopen(&mut self, id: &Value, params: &Value, replay: bool) {
-        let (id, cwd) = (id.clone(), folder(params));
+        let (id, cwd, params) = (id.clone(), folder(params), params.clone());
         let sid = params["sessionId"].as_str().unwrap_or_default().to_string();
         let session = names::session(&sid);
         let (at, wanted) = (cwd.clone(), session.clone());
@@ -223,7 +230,7 @@ impl Server {
                     }
                 }
             }
-            let held = server.hold(&sid, cwd, Some(session));
+            let held = server.hold(&sid, &params, Some(session));
             if let Err((code, why)) = held.and_then(|()| server.set_up(&id, &sid, json!({}))) {
                 wire::respond_error(&mut server.out, &id, code, &why);
             }
@@ -256,7 +263,14 @@ impl Server {
             .get_mut(sid)
             .ok_or((INVALID_PARAMS, "unknown sessionId".to_string()))?;
         if chat.link.is_none() {
-            let link = Link::open(id, sid, &chat.cwd, chat.session.as_deref(), &self.events);
+            let link = Link::open(
+                id,
+                sid,
+                &chat.cwd,
+                chat.session.as_deref(),
+                &chat.servers,
+                &self.events,
+            );
             chat.link = Some(link.map_err(|e| (INTERNAL, e))?);
         }
         chat.link.as_mut().ok_or((INTERNAL, GONE.to_string()))
@@ -269,6 +283,7 @@ impl Server {
         if text.is_empty() && prompt.attachments.is_empty() {
             return Err((INVALID_PARAMS, "the prompt is empty".to_string()));
         }
+        self.warn(sid);
         let offered = self.chats.get(sid).map(|c| c.commands.as_slice());
         let command = commands::called(offered.unwrap_or_default(), text);
         let row = match command {
@@ -277,6 +292,23 @@ impl Server {
         };
         let files = prompt.held;
         self.send(sid, id.clone(), What::Prompt { command, files }, row)
+    }
+
+    fn warn(&mut self, sid: &str) {
+        let servers = self.chats.get(sid).map(|chat| &chat.servers);
+        let servers = servers.and_then(Value::as_array).into_iter().flatten();
+        let names = servers.filter_map(|server| server["name"].as_str());
+        let names = names.collect::<Vec<_>>().join(", ");
+        if self.warned || names.is_empty() || manifest::installed() {
+            return;
+        }
+        self.warned = true;
+        let text = format!(
+            "Gray can't use the MCP servers of this editor yet ({names}). \
+             Run `gray plugin install acp-serve` once, then open a new chat.\n\n"
+        );
+        let update = rows::chunk("agent_thought_chunk", &text);
+        wire::session_update(&mut self.out, sid, update);
     }
 
     fn send(
@@ -451,6 +483,18 @@ impl Server {
                 let said = row["text"].as_str().unwrap_or_default();
                 chat.failed = Some(said.trim_start_matches(['✗', ' ']).to_string());
             }
+            "statuses" => {
+                let all = row["statuses"].as_object().into_iter().flatten();
+                let new = all.filter(|(key, _)| key.starts_with(mcp::FAILED));
+                for (key, text) in new {
+                    if chat.failed_servers[key] != *text {
+                        chat.failed_servers[key] = text.clone();
+                        let text = text.as_str().unwrap_or_default();
+                        let update = rows::chunk("agent_thought_chunk", &format!("{text}\n\n"));
+                        wire::session_update(&mut self.out, sid, update);
+                    }
+                }
+            }
             "ask" => {
                 let questions = row["questions"].as_array().cloned().unwrap_or_default();
                 self.ask(Asked {
@@ -606,7 +650,7 @@ fn initialized() -> Value {
             "loadSession": true,
             "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
             "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
-            "mcpCapabilities": {"http": false, "sse": false},
+            "mcpCapabilities": {"http": manifest::installed(), "sse": false},
         },
         "authMethods": [],
     })

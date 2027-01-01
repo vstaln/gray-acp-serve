@@ -1,18 +1,19 @@
 //! `gray-acp` — ACP agent server over stdio.
 //!
 //! Usage:
-//!   gray-acp            serve ACP + sidecar dispatch on stdio (default)
+//!   gray-acp            serve ACP on stdio (default)
 //!   gray-acp serve      same as bare
-//!   gray-acp sidecar    same (manifest `sidecar_args` entry point)
+//!   gray-acp sidecar    Gray's plugin: the editor's MCP servers as tools
 //!   gray-acp manifest   print the gray plugin manifest JSON
 //!   gray-acp --help | --version
 
 fn main() {
     let arg = std::env::args().nth(1);
     match arg.as_deref() {
-        None | Some("serve") | Some("sidecar") => {
+        None | Some("serve") => {
             std::process::exit(gray_acp_serve::server::serve());
         }
+        Some("sidecar") => std::process::exit(gray_acp_serve::mcp::serve()),
         Some("manifest") => {
             println!("{}", gray_acp_serve::manifest::manifest());
         }

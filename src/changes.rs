@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::names;
+use crate::scratch::Scratch;
 
 const PATIENCE: Duration = Duration::from_secs(3);
 const LARGEST: u64 = 1024 * 1024;
@@ -14,10 +14,9 @@ const SHOWN: usize = 40;
 const MOST: usize = 5000;
 
 pub struct Watch {
-    place: PathBuf,
+    scratch: Scratch,
     top: PathBuf,
     last: Option<String>,
-    _held: File,
 }
 
 impl Watch {
@@ -26,17 +25,10 @@ impl Watch {
         if cwd.parent().is_none() || home.is_some_and(|home| home.starts_with(cwd)) {
             return None;
         }
-        let place = names::home()?.join("scratch");
-        sweep(&place);
-        let place = place.join(uuid::Uuid::new_v4().to_string());
-        fs::create_dir_all(&place).ok()?;
-        let held = File::create(place.join("lock")).ok()?;
-        held.try_lock().ok()?;
         let mut watch = Self {
-            place,
+            scratch: Scratch::new()?,
             top: cwd.to_path_buf(),
             last: None,
-            _held: held,
         };
         let inside = |args: &[&str]| {
             let mut git = plain_git();
@@ -64,7 +56,7 @@ impl Watch {
     }
 
     fn git_dir(&self) -> PathBuf {
-        self.place.join("git")
+        self.scratch.place.join("git")
     }
 
     fn git(&self, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -146,21 +138,6 @@ impl Watch {
         let same = was.unwrap_or_default().lines().zip(is.lines());
         let line = 1 + same.take_while(|(was, is)| was == is).count();
         Some(json!({"path": path, "line": line, "old": old, "new": is}))
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.place);
-    }
-}
-
-fn sweep(place: &Path) {
-    for left in fs::read_dir(place).into_iter().flatten().flatten() {
-        let lock = File::open(left.path().join("lock"));
-        if lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
-            let _ = fs::remove_dir_all(left.path());
-        }
     }
 }
 
