@@ -22,6 +22,7 @@ as `session/update` notifications.
 | `session/list` | The 200 latest chats, of `cwd` when given |
 | `session/close` | Stops a running turn and lets go of the chat |
 | `session/set_config_option` | `model` and `effort`, offered by `session/new`, `load` and `resume`. As in Gray's own picker, the choice is also the default for new chats |
+| `available_commands_update` | `/context`, `/compact`, `/undo`, `/redo`, `/retry`, `/jobs`, `/reload` and the commands of your plugins |
 | `session/fork`, `session/set_mode` | `-32601` — not advertised |
 
 Sidecar compat: the same loop answers `plugin/manifest` (empty
