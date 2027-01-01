@@ -21,7 +21,7 @@ as `session/update` notifications.
 | `session/resume` | The same without the replay |
 | `session/list` | The 200 latest chats, of `cwd` when given |
 | `session/close` | Stops a running turn and lets go of the chat |
-| `session/set_config_option` | `model` and `effort`, offered by `session/new`, `load` and `resume`. As in Gray's own picker, the choice is also the default for new chats |
+| `session/set_config_option` | `model` and `effort`, offered by `session/new`, `load` and `resume`. As in Gray itself, a choice before the first message is also the default for new chats, and a later one is for that chat only |
 | `available_commands_update` | `/context`, `/compact`, `/undo`, `/redo`, `/retry`, `/jobs`, `/reload` and the commands of your plugins |
 | `session/fork`, `session/set_mode` | `-32601` — not advertised |
 
