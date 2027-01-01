@@ -11,9 +11,9 @@ as `session/update` notifications.
 
 | Method | Behavior |
 |---|---|
-| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, pictures and attached files, no audio, no client MCP forwarding), `authMethods: []` |
+| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, pictures and attached files, no audio, MCP servers over http once the plugin is installed), `authMethods: []` |
 | `authenticate` | Acknowledged (`{}`) — gray's own auth lives in `~/.gray` |
-| `session/new` | `{cwd, mcpServers}` → `{sessionId}` (`acp-<uuid>`); `cwd` is the folder the chat works in; `mcpServers` are accepted and ignored |
+| `session/new` | `{cwd, mcpServers}` → `{sessionId}` (`acp-<uuid>`); `cwd` is the folder the chat works in; `mcpServers` are passed on, see below |
 | `session/prompt` | `{sessionId, prompt:[blocks]}` → runs the turn, streams `agent_message_chunk` / `agent_thought_chunk` / `tool_call`+`tool_call_update`, replies `{stopReason, usage?}` |
 | `session/cancel` | Notification → stops the running turn; the prompt replies `stopReason: "cancelled"` |
 | `session/request_permission` | Sent when Gray or a plugin asks you something in the middle of a turn |
@@ -25,11 +25,23 @@ as `session/update` notifications.
 | `available_commands_update` | `/context`, `/compact`, `/undo`, `/redo`, `/retry`, `/jobs`, `/reload` and the commands of your plugins |
 | `session/fork`, `session/set_mode` | `-32601` — not advertised |
 
-Sidecar compat: the same loop answers `plugin/manifest` (empty
-tools/hooks/commands manifest, `sidecar_args: ["sidecar"]`),
-`event/notify` (ignored), and `plugin/shutdown` (clean exit), so
-`gray plugin check` passes and the binary can be `gray plugin
-install`-ed if desired.
+## The editor's MCP servers
+
+Gray can only get tools from a plugin, so this needs the plugin in Gray once:
+
+```sh
+gray plugin install acp-serve
+```
+
+`gray-acp` then writes the servers of a chat to a file only you can read and
+names that file to the chat's Gray. Gray starts `gray-acp sidecar`, which
+connects to the servers, over stdio or http, and offers their tools. The file
+is deleted when the chat closes, and keys never reach the environment of the
+commands Gray runs. A server that does not start is named in the chat.
+
+Without the plugin, a chat says once what to run. Servers of the older `sse`
+kind are not supported. A chat that is still open in another Gray window keeps
+the servers it started with.
 
 ## How a turn runs
 
@@ -54,7 +66,7 @@ Gray's own message.
 cargo build --release          # binary: target/release/gray-acp
 # Point your ACP client at the binary, e.g. Zed settings:
 #   "agent_servers": { "gray": { "command": "/path/to/gray-acp" } }
-gray-acp                       # serve stdio (also: `serve`, `sidecar`)
+gray-acp                       # serve stdio (also: `serve`)
 gray-acp manifest              # print the sidecar manifest JSON
 gray plugin check <repo-dir>   # conformance check via ./plugin.sh
 ```

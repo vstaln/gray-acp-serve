@@ -27,8 +27,20 @@ pub fn look(cwd: &Path, name: &str, args: &Value) -> Look {
             places: Vec::new(),
         };
     };
+    let steps = steps(command);
+    if let [step] = steps.as_slice() {
+        if let ["kit", tool, ..] = step.each().as_slice() {
+            let said = command.trim().trim_start_matches("kit").trim();
+            let plain = tool.trim_start_matches("mcp__").replacen("__", ": ", 1);
+            return Look {
+                title: said.replacen(tool, &plain, 1),
+                kind: if *tool == "search" { "search" } else { "other" },
+                places: Vec::new(),
+            };
+        }
+    }
     let (mut at, mut kinds, mut places) = (cwd.to_path_buf(), Vec::new(), Vec::new());
-    for step in steps(command) {
+    for step in &steps {
         if let ["cd", dir] = step.each().as_slice() {
             at = at.join(dir);
             continue;
