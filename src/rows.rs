@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 pub fn update(row: &Value) -> Option<Value> {
@@ -28,6 +30,60 @@ pub fn update(row: &Value) -> Option<Value> {
         }),
         _ => return None,
     })
+}
+
+pub fn replay(item: &Value) -> Vec<Value> {
+    let text = item["text"].as_str().unwrap_or_default();
+    let said = |kind: &str| match text.trim() {
+        "" => Vec::new(),
+        _ => vec![chunk(kind, text)],
+    };
+    match item["kind"].as_str().unwrap_or_default() {
+        "user" | "relay" => said("user_message_chunk"),
+        "text" => said("agent_message_chunk"),
+        "thinking" => said("agent_thought_chunk"),
+        "compacted" => vec![chunk("agent_thought_chunk", "(context compacted)")],
+        "tool" => {
+            let steps = ["tool_start", "tool_call", "tool_result"];
+            let steps = steps.into_iter().filter_map(|step| {
+                let mut row = item.clone();
+                row["type"] = json!(step);
+                update(&row)
+            });
+            steps.collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn session(said: &Value, ours: &HashMap<String, String>) -> Value {
+    let id = said["id"].as_str().unwrap_or_default();
+    let title = said["title"].as_str().or(said["first_user_text"].as_str());
+    json!({
+        "sessionId": ours.get(id).map_or(id, String::as_str),
+        "cwd": said["cwd"],
+        "title": title.map(|title| title.lines().next().unwrap_or_default()),
+        "updatedAt": said["last_message_at"].as_u64().map(moment),
+    })
+}
+
+fn moment(millis: u64) -> String {
+    let secs = millis / 1000;
+    let (days, left) = (secs / 86400 + 719_468, secs % 86400);
+    let era = days / 146_097;
+    let of_era = days % 146_097;
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (left / 3600, left / 60 % 60, left % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 fn chunk(kind: &str, text: &str) -> Value {

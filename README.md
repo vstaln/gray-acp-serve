@@ -11,13 +11,17 @@ as `session/update` notifications.
 
 | Method | Behavior |
 |---|---|
-| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: false`, no image/audio/embedded-context prompts, no client MCP forwarding), `authMethods: []` |
+| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, no image/audio/embedded-context prompts, no client MCP forwarding), `authMethods: []` |
 | `authenticate` | Acknowledged (`{}`) — gray's own auth lives in `~/.gray` |
 | `session/new` | `{cwd, mcpServers}` → `{sessionId}` (`acp-<uuid>`); `cwd` is the folder the chat works in; `mcpServers` are accepted and ignored |
 | `session/prompt` | `{sessionId, prompt:[blocks]}` → runs the turn, streams `agent_message_chunk` / `agent_thought_chunk` / `tool_call`+`tool_call_update`, replies `{stopReason, usage?}` |
 | `session/cancel` | Notification → stops the running turn; the prompt replies `stopReason: "cancelled"` |
 | `session/request_permission` | Sent when Gray or a plugin asks you something in the middle of a turn |
-| `session/load`, `session/resume`, `session/fork`, `session/list`, `session/set_*` | `-32601` — not advertised, not implemented in v1 |
+| `session/load` | Replays a saved chat and holds it again. Any Gray chat works, also one from the terminal or the desktop app |
+| `session/resume` | The same without the replay |
+| `session/list` | The 200 latest chats, of `cwd` when given |
+| `session/close` | Stops a running turn and lets go of the chat |
+| `session/fork`, `session/set_*` | `-32601` — not advertised |
 
 Sidecar compat: the same loop answers `plugin/manifest` (empty
 tools/hooks/commands manifest, `sidecar_args: ["sidecar"]`),
@@ -34,6 +38,10 @@ ends a chat's Gray soon after the client has gone.
 
 `gray serve` needs Unix. On Windows, and when `GRAY_ACP_ARGS` is set, each
 session runs its own `gray --stdio` instead, which speaks the same rows.
+
+Gray names a chat when its first message is sent, and ACP needs a name before
+that. `~/.gray/acp-serve/sessions/` keeps which `acp-…` session is which Gray
+chat, one small file each.
 
 A turn that fails answers `session/prompt` with a JSON-RPC error that carries
 Gray's own message.
@@ -67,7 +75,6 @@ SMOKE_CANCEL=1 python3 scripts/acp-smoke.py target/debug/gray-acp "Count to 500"
 
 ## Limits (v1, by design)
 
-- **No `session/load`/resume/fork/list** yet.
 - **Questions offer their choices only.** A question that wants typed text or
   several choices at once takes one choice.
 - **No fs/terminal client capabilities.** gray uses its own tools against

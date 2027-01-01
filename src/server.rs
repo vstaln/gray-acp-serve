@@ -5,14 +5,17 @@ use std::sync::mpsc::{self, Sender};
 
 use serde_json::{json, Value};
 
-use crate::link::Link;
+use crate::link::{self, Link};
 use crate::manifest;
+use crate::names;
 use crate::rows;
 use crate::wire::{self, Msg};
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL: i64 = -32603;
+const NOT_FOUND: i64 = -32002;
+const LISTED: u64 = 200;
 const GONE: &str = "Gray stopped before it answered";
 
 pub enum Event {
@@ -27,10 +30,12 @@ pub enum Event {
         link: u64,
         why: String,
     },
+    Then(Box<dyn FnOnce(&mut Server) + Send>),
 }
 
-pub struct Chat {
-    pub id: String,
+type Refusal = (i64, String);
+
+struct Chat {
     cwd: PathBuf,
     session: Option<String>,
     link: Option<Link>,
@@ -78,6 +83,7 @@ pub fn serve() -> i32 {
             Event::Client(Msg::Eof) => break,
             Event::Client(Msg::Notification { method, .. }) if method == "plugin/shutdown" => break,
             Event::Client(msg) => server.client(msg),
+            Event::Then(then) => then(&mut server),
             Event::Row { chat, link, row } if server.current(&chat, link) => server.row(&chat, row),
             Event::Gone { chat, link, why } if server.current(&chat, link) => {
                 server.gone(&chat, &why)
@@ -116,32 +122,32 @@ impl Server {
         }
     }
 
-    fn request(&mut self, id: &Value, method: &str, params: &Value) -> Result<(), (i64, String)> {
+    fn request(&mut self, id: &Value, method: &str, params: &Value) -> Result<(), Refusal> {
         let result = match method {
             "plugin/manifest" => manifest::manifest(),
             "initialize" => initialized(),
             "authenticate" => json!({}),
             "session/new" => {
-                let cwd = params["cwd"].as_str().map(PathBuf::from);
-                let cwd = cwd.filter(|cwd| cwd.is_dir());
-                let cwd = cwd
-                    .or_else(|| std::env::current_dir().ok())
-                    .unwrap_or_default();
                 let sid = format!("acp-{}", uuid::Uuid::new_v4());
-                self.chats.insert(
-                    sid.clone(),
-                    Chat {
-                        id: sid.clone(),
-                        cwd,
-                        session: None,
-                        link: None,
-                        usage: Value::Null,
-                        stop: Value::Null,
-                        failed: None,
-                    },
-                );
-                self.open(&sid)?;
+                self.hold(&sid, folder(params), None)?;
                 json!({"sessionId": sid})
+            }
+            "session/load" | "session/resume" => {
+                self.reopen(id, params, method == "session/load");
+                return Ok(());
+            }
+            "session/list" => {
+                self.list(id, params);
+                return Ok(());
+            }
+            "session/close" => {
+                let sid = params["sessionId"].as_str().unwrap_or_default();
+                self.cancel(sid);
+                if let Some(link) = self.chats.remove(sid).and_then(|c| c.link) {
+                    link.close();
+                }
+                self.fail(sid, "");
+                json!({})
             }
             "session/prompt" => return self.prompt(id, params),
             _ => return Err((METHOD_NOT_FOUND, format!("{method} is not supported"))),
@@ -150,7 +156,82 @@ impl Server {
         Ok(())
     }
 
-    fn open(&mut self, sid: &str) -> Result<&mut Link, (i64, String)> {
+    fn hold(&mut self, sid: &str, cwd: PathBuf, session: Option<String>) -> Result<(), Refusal> {
+        let chat = Chat {
+            cwd,
+            session,
+            link: None,
+            usage: Value::Null,
+            stop: Value::Null,
+            failed: None,
+        };
+        if let Some(link) = self
+            .chats
+            .insert(sid.to_string(), chat)
+            .and_then(|c| c.link)
+        {
+            link.close();
+        }
+        self.open(sid).map(|_| ())
+    }
+
+    fn later<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Server, T) + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let done = work();
+            let _ = events.send(Event::Then(Box::new(move |server| then(server, done))));
+        });
+    }
+
+    fn reopen(&mut self, id: &Value, params: &Value, replay: bool) {
+        let (id, cwd) = (id.clone(), folder(params));
+        let sid = params["sessionId"].as_str().unwrap_or_default().to_string();
+        let session = names::session(&sid);
+        let (at, wanted) = (cwd.clone(), session.clone());
+        let work = move || link::ask(&at, json!({"type": "history", "session": wanted}));
+        self.later(work, move |server, history| {
+            let history = match history {
+                Ok(history) => history,
+                Err(why) => return wire::respond_error(&mut server.out, &id, NOT_FOUND, &why),
+            };
+            if replay {
+                for item in history["items"].as_array().into_iter().flatten() {
+                    for update in rows::replay(item) {
+                        wire::session_update(&mut server.out, &sid, update);
+                    }
+                }
+            }
+            match server.hold(&sid, cwd, Some(session)) {
+                Ok(()) => wire::respond(&mut server.out, &id, json!({})),
+                Err((code, why)) => wire::respond_error(&mut server.out, &id, code, &why),
+            }
+        });
+    }
+
+    fn list(&mut self, id: &Value, params: &Value) {
+        let (id, wanted) = (id.clone(), params["cwd"].as_str().map(place));
+        let at = std::env::current_dir().unwrap_or_default();
+        let ask = json!({"type": "list_sessions", "all": true, "limit": LISTED});
+        let work = move || link::ask(&at, ask);
+        self.later(work, move |server, said| {
+            let said = match said {
+                Ok(said) => said,
+                Err(why) => return wire::respond_error(&mut server.out, &id, INTERNAL, &why),
+            };
+            let ours = names::ours();
+            let found = said["sessions"].as_array().into_iter().flatten();
+            let found =
+                found.filter(|s| wanted.is_none() || s["cwd"].as_str().map(place) == wanted);
+            let sessions: Vec<Value> = found.map(|s| rows::session(s, &ours)).collect();
+            wire::respond(&mut server.out, &id, json!({"sessions": sessions}));
+        });
+    }
+
+    fn open(&mut self, sid: &str) -> Result<&mut Link, Refusal> {
         let id = self.next();
         let chat = self
             .chats
@@ -163,7 +244,7 @@ impl Server {
         chat.link.as_mut().ok_or((INTERNAL, GONE.to_string()))
     }
 
-    fn prompt(&mut self, id: &Value, params: &Value) -> Result<(), (i64, String)> {
+    fn prompt(&mut self, id: &Value, params: &Value) -> Result<(), Refusal> {
         let sid = params["sessionId"].as_str().unwrap_or_default();
         let text = prompt_text(&params["prompt"]);
         if text.trim().is_empty() {
@@ -202,6 +283,9 @@ impl Server {
             return;
         };
         if let Some(session) = row["session_id"].as_str() {
+            if chat.session.as_deref() != Some(session) {
+                names::keep(sid, session);
+            }
             chat.session = Some(session.to_string());
         }
         match row["type"].as_str().unwrap_or_default() {
@@ -383,12 +467,24 @@ fn initialized() -> Value {
         "protocolVersion": 1,
         "agentInfo": {"name": "gray-acp", "title": "Gray", "version": env!("CARGO_PKG_VERSION")},
         "agentCapabilities": {
-            "loadSession": false,
+            "loadSession": true,
+            "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
             "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
             "mcpCapabilities": {"http": false, "sse": false},
         },
         "authMethods": [],
     })
+}
+
+fn folder(params: &Value) -> PathBuf {
+    let cwd = params["cwd"].as_str().map(PathBuf::from);
+    let cwd = cwd.filter(|cwd| cwd.is_dir());
+    cwd.or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default()
+}
+
+fn place(path: &str) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
 }
 
 fn prompt_text(prompt: &Value) -> String {
