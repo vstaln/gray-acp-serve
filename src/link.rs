@@ -28,8 +28,7 @@ impl Link {
         session: Option<&str>,
         events: &Sender<Event>,
     ) -> Result<Self, String> {
-        let extra = std::env::var("GRAY_ACP_ARGS").unwrap_or_default();
-        let extra: Vec<&str> = extra.split_whitespace().collect();
+        let extra = extra();
         let served = cfg!(unix) && extra.is_empty();
         let program = program();
         let mut command = Command::new(&program);
@@ -140,6 +139,40 @@ impl Link {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+pub fn ask(cwd: &Path, mut row: Value) -> Result<Value, String> {
+    let program = program();
+    let mut child = Command::new(&program)
+        .args(["--stdio", "--bare"])
+        .args(extra())
+        .current_dir(cwd)
+        .env_remove("GRAY_SESSION_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{program} did not start: {e}"))?;
+    row["id"] = json!(1);
+    if let Some(stdin) = &mut child.stdin {
+        let _ = writeln!(stdin, "{row}").and_then(|()| stdin.flush());
+    }
+    let lines = child.stdout.take().map(BufReader::new).ok_or("no output")?;
+    let rows = lines.lines().map_while(Result::ok);
+    let mut rows = rows.filter_map(|said| serde_json::from_str::<Value>(&said).ok());
+    let said = rows.find(|row| row["type"] == "result" && row["id"] == 1);
+    let _ = child.kill();
+    let _ = child.wait();
+    match said {
+        Some(said) if said["ok"] == true => Ok(said),
+        Some(said) => Err(said["error"].as_str().unwrap_or_default().to_string()),
+        None => Err("Gray stopped before it answered".to_string()),
+    }
+}
+
+fn extra() -> Vec<String> {
+    let extra = std::env::var("GRAY_ACP_ARGS").unwrap_or_default();
+    extra.split_whitespace().map(str::to_string).collect()
 }
 
 fn program() -> String {
