@@ -35,6 +35,8 @@ run `gray-acp --setup` in a terminal:
 2. Paste its key, which stays hidden, or finish its own sign-in.
 3. Pick the model for new chats.
 
+When Gray itself is missing, it first offers to run Gray's own installer.
+
 Gray checks the key and saves it, the same way `/models` does. Run it again to
 add another provider. Clients that cannot open a terminal say to run `gray`
 in one instead.
@@ -89,7 +91,8 @@ gray plugin check <repo-dir>   # conformance check via ./plugin.sh
 Environment:
 
 - `GRAY_ACP_GRAY_BIN` — gray binary to spawn (default: `GRAY_BIN`, else
-  `gray` on PATH).
+  `gray` on PATH, else where Gray's installer puts it, since an editor opened
+  from the desktop often has a shorter PATH).
 - `GRAY_ACP_ARGS` — extra whitespace-split args for `gray --stdio`, e.g.
   `--model openai/gpt-5 --max-turns 20`.
 - `GRAY_ACP_DEBUG` — mirror every wire frame + Gray's stderr to stderr.
