@@ -22,6 +22,16 @@ const INTERNAL: i64 = -32603;
 const NOT_FOUND: i64 = -32002;
 const AUTH_REQUIRED: i64 = -32000;
 const LISTED: u64 = 200;
+const NO_GRAY: [&str; 3] = [
+    "Gray is not installed on this computer yet",
+    "Sign in to install it",
+    "Install it from https://gray.alignment.id, then open a new chat",
+];
+const NO_PROVIDER: [&str; 3] = [
+    "Gray is not connected to a provider yet",
+    "Sign in to connect one",
+    "Run `gray` in a terminal to connect one, then open a new chat",
+];
 const GONE: &str = "Gray stopped before it answered";
 
 pub enum Event {
@@ -154,6 +164,11 @@ impl Server {
                 initialized(self.signs_in)
             }
             "authenticate" => json!({}),
+            "session/list" if link::found().is_none() => json!({"sessions": []}),
+            "session/new" | "session/load" | "session/resume" if link::found().is_none() => {
+                self.turn_away(id, NO_GRAY);
+                return Ok(());
+            }
             "session/new" => {
                 let sid = format!("acp-{}", uuid::Uuid::new_v4());
                 self.hold(&sid, params, None)?;
@@ -386,7 +401,7 @@ impl Server {
             if let Some(link) = self.chats.remove(sid).and_then(|c| c.link) {
                 link.close();
             }
-            return self.turn_away(&wait.request);
+            return self.turn_away(&wait.request, NO_PROVIDER);
         }
         let options = chat.choice.options();
         let bare = chat.choice.bare().map(str::to_string);
@@ -433,12 +448,10 @@ impl Server {
         }
     }
 
-    fn turn_away(&mut self, request: &Value) {
-        let why = match self.signs_in {
-            true => "Gray is not connected to a provider yet. Sign in to connect one.",
-            false => "Gray is not connected to a provider yet. Run `gray` in a terminal to connect one, then open a new chat.",
-        };
-        wire::respond_error(&mut self.out, request, AUTH_REQUIRED, why);
+    fn turn_away(&mut self, request: &Value, [why, here, elsewhere]: [&str; 3]) {
+        let cure = if self.signs_in { here } else { elsewhere };
+        let why = format!("{why}. {cure}.");
+        wire::respond_error(&mut self.out, request, AUTH_REQUIRED, &why);
     }
 
     fn cancel(&mut self, sid: &str) {
@@ -557,7 +570,7 @@ impl Server {
             None => (&Value::Null, &Value::Null, None),
         };
         if error == "no_provider" && !wait.cancelled {
-            return self.turn_away(&wait.request);
+            return self.turn_away(&wait.request, NO_PROVIDER);
         }
         let failed = failed.or_else(|| error.as_str().map(str::to_string));
         if let Some(why) = failed.filter(|_| !wait.cancelled) {

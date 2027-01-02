@@ -2,12 +2,17 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use dialoguer::theme::ColorfulTheme;
-use dialoguer::{FuzzySelect, Input, Password};
+use dialoguer::{Confirm, FuzzySelect, Input, Password};
 use serde_json::{json, Value};
 
 use crate::link;
 
 const ANOTHER: &str = "Another server, by its address";
+
+const INSTALL: &str = match cfg!(windows) {
+    true => "irm https://gray.alignment.id/install.ps1 | iex",
+    false => "curl -fsSL https://gray.alignment.id/install.sh | sh",
+};
 
 type Said<T> = Result<T, String>;
 
@@ -15,7 +20,7 @@ pub fn serve() -> i32 {
     println!("\nSign in to Gray\n");
     println!("Gray needs a provider to get its model from. Press Esc to leave.\n");
     loop {
-        match choose() {
+        match ready().and_then(|ready| if ready { choose() } else { Ok(None) }) {
             Ok(Some(model)) => {
                 println!("\nGray is ready with {model}.");
                 return 0;
@@ -28,6 +33,31 @@ pub fn serve() -> i32 {
                 }
             }
         }
+    }
+}
+
+fn ready() -> Said<bool> {
+    if link::found().is_some() {
+        return Ok(true);
+    }
+    println!("Gray itself is not on this computer yet. Its installer does this:\n");
+    println!("  {INSTALL}\n");
+    let install = Confirm::with_theme(&ColorfulTheme::default())
+        .with_prompt("Install Gray now?")
+        .default(true)
+        .wait_for_newline(true)
+        .interact_opt();
+    if install.map_err(|e| e.to_string())? != Some(true) {
+        return Ok(false);
+    }
+    let shell = match cfg!(windows) {
+        true => ["powershell", "-NoProfile", "-Command", INSTALL].as_slice(),
+        false => ["sh", "-c", INSTALL].as_slice(),
+    };
+    run(&json!(shell))?;
+    match link::found() {
+        Some(_) => Ok(true),
+        None => Err("Gray was not installed".to_string()),
     }
 }
 
@@ -126,11 +156,11 @@ fn model(provider: &Value) -> Said<Option<String>> {
 fn run(command: &Value) -> Said<()> {
     let words = command.as_array().into_iter().flatten();
     let words: Vec<&str> = words.filter_map(Value::as_str).collect();
-    let (program, rest) = words.split_first().ok_or("Gray named no sign-in to run")?;
+    let (program, rest) = words.split_first().ok_or("Gray named no command to run")?;
     let ended = Command::new(program).args(rest).status();
     match ended.map_err(|e| format!("{program} did not start: {e}"))? {
         ended if ended.success() => Ok(()),
-        _ => Err("The sign-in did not finish".to_string()),
+        _ => Err("That did not finish".to_string()),
     }
 }
 

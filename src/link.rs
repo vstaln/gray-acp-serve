@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
@@ -236,8 +236,34 @@ fn extra() -> Vec<String> {
 }
 
 fn program() -> String {
-    ["GRAY_ACP_GRAY_BIN", "GRAY_BIN"]
+    found().unwrap_or_else(|| "gray".to_string())
+}
+
+pub fn found() -> Option<String> {
+    let named = ["GRAY_ACP_GRAY_BIN", "GRAY_BIN"]
         .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|path| !path.is_empty()))
-        .unwrap_or_else(|| "gray".to_string())
+        .find_map(|name| std::env::var(name).ok().filter(|path| !path.is_empty()));
+    if named.is_some() {
+        return named;
+    }
+    let file = format!("gray{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let places = std::env::split_paths(&path).chain(installed());
+    let mut files = places.map(|place| place.join(&file));
+    let file = files.find(|file| file.is_file())?;
+    file.into_os_string().into_string().ok()
+}
+
+fn installed() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        return local
+            .into_iter()
+            .map(|local| local.join(r"Programs\gray\bin"))
+            .collect();
+    }
+    let home = std::env::home_dir().map(|home| home.join(".local/bin"));
+    home.into_iter()
+        .chain([PathBuf::from("/usr/local/bin")])
+        .collect()
 }
