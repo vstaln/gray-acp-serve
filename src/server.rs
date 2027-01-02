@@ -20,6 +20,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL: i64 = -32603;
 const NOT_FOUND: i64 = -32002;
+const AUTH_REQUIRED: i64 = -32000;
 const LISTED: u64 = 200;
 const GONE: &str = "Gray stopped before it answered";
 
@@ -84,6 +85,7 @@ pub struct Server {
     asked: HashMap<String, Asked>,
     count: u64,
     warned: bool,
+    signs_in: bool,
 }
 
 pub fn serve() -> i32 {
@@ -97,6 +99,7 @@ pub fn serve() -> i32 {
         asked: HashMap::new(),
         count: 0,
         warned: false,
+        signs_in: false,
     };
     while let Ok(event) = inbox.recv() {
         match event {
@@ -145,7 +148,11 @@ impl Server {
     fn request(&mut self, id: &Value, method: &str, params: &Value) -> Result<(), Refusal> {
         let result = match method {
             "plugin/manifest" => manifest::manifest(),
-            "initialize" => initialized(),
+            "initialize" => {
+                let able = &params["clientCapabilities"];
+                self.signs_in = able["auth"]["terminal"] == true;
+                initialized(self.signs_in)
+            }
             "authenticate" => json!({}),
             "session/new" => {
                 let sid = format!("acp-{}", uuid::Uuid::new_v4());
@@ -375,6 +382,12 @@ impl Server {
         } else if row["catalog"].is_object() {
             chat.choice.learn(&row["catalog"]);
         }
+        if matches!(wait.what, What::Setup(_)) && chat.choice.unset() {
+            if let Some(link) = self.chats.remove(sid).and_then(|c| c.link) {
+                link.close();
+            }
+            return self.turn_away(&wait.request);
+        }
         let options = chat.choice.options();
         let bare = chat.choice.bare().map(str::to_string);
         match wait.what {
@@ -418,6 +431,14 @@ impl Server {
                 wire::session_update(&mut self.out, sid, update);
             }
         }
+    }
+
+    fn turn_away(&mut self, request: &Value) {
+        let why = match self.signs_in {
+            true => "Gray is not connected to a provider yet. Sign in to connect one.",
+            false => "Gray is not connected to a provider yet. Run `gray` in a terminal to connect one, then open a new chat.",
+        };
+        wire::respond_error(&mut self.out, request, AUTH_REQUIRED, why);
     }
 
     fn cancel(&mut self, sid: &str) {
@@ -535,6 +556,9 @@ impl Server {
             Some(chat) => (&chat.usage, &chat.stop, chat.failed.take()),
             None => (&Value::Null, &Value::Null, None),
         };
+        if error == "no_provider" && !wait.cancelled {
+            return self.turn_away(&wait.request);
+        }
         let failed = failed.or_else(|| error.as_str().map(str::to_string));
         if let Some(why) = failed.filter(|_| !wait.cancelled) {
             return wire::respond_error(&mut self.out, &wait.request, INTERNAL, &why);
@@ -642,7 +666,15 @@ impl Server {
     }
 }
 
-fn initialized() -> Value {
+fn initialized(signs_in: bool) -> Value {
+    let setup = json!({
+        "id": "setup",
+        "name": "Sign in to Gray",
+        "description": "Choose where Gray gets its model from, and sign in there",
+        "type": "terminal",
+        "args": ["--setup"],
+    });
+    let methods = signs_in.then_some(setup);
     json!({
         "protocolVersion": 1,
         "agentInfo": {"name": "gray-acp", "title": "Gray", "version": env!("CARGO_PKG_VERSION")},
@@ -652,7 +684,7 @@ fn initialized() -> Value {
             "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
             "mcpCapabilities": {"http": manifest::installed(), "sse": false},
         },
-        "authMethods": [],
+        "authMethods": methods.into_iter().collect::<Vec<_>>(),
     })
 }
 

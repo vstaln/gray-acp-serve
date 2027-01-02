@@ -20,5 +20,6 @@ pub mod prompt;
 pub mod rows;
 pub mod scratch;
 pub mod server;
+pub mod setup;
 pub mod tools;
 pub mod wire;

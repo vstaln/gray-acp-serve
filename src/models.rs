@@ -24,6 +24,10 @@ impl Choice {
         }
     }
 
+    pub fn unset(&self) -> bool {
+        self.model.is_empty()
+    }
+
     pub fn bare(&self) -> Option<&str> {
         let bare = self.rows().next().is_none() && !self.provider.is_empty();
         bare.then_some(&self.provider)
