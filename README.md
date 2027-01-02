@@ -11,8 +11,8 @@ as `session/update` notifications.
 
 | Method | Behavior |
 |---|---|
-| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, pictures and attached files, no audio, MCP servers over http once the plugin is installed), `authMethods: []` |
-| `authenticate` | Acknowledged (`{}`) — gray's own auth lives in `~/.gray` |
+| `initialize` | `protocolVersion: 1`, `agentInfo`, honest capabilities (`loadSession: true`, pictures and attached files, no audio, MCP servers over http once the plugin is installed), `authMethods` with one terminal sign-in for clients that can open a terminal |
+| `authenticate` | Acknowledged (`{}`) — signing in happens in a terminal, see below |
 | `session/new` | `{cwd, mcpServers}` → `{sessionId}` (`acp-<uuid>`); `cwd` is the folder the chat works in; `mcpServers` are passed on, see below |
 | `session/prompt` | `{sessionId, prompt:[blocks]}` → runs the turn, streams `agent_message_chunk` / `agent_thought_chunk` / `tool_call`+`tool_call_update`, replies `{stopReason, usage?}` |
 | `session/cancel` | Notification → stops the running turn; the prompt replies `stopReason: "cancelled"` |
@@ -24,6 +24,20 @@ as `session/update` notifications.
 | `session/set_config_option` | `model` and `effort`, offered by `session/new`, `load` and `resume`. As in Gray itself, a choice before the first message is also the default for new chats, and a later one is for that chat only |
 | `available_commands_update` | `/context`, `/compact`, `/undo`, `/redo`, `/retry`, `/jobs`, `/reload` and the commands of your plugins |
 | `session/fork`, `session/set_mode` | `-32601` — not advertised |
+
+## Signing in
+
+Gray keeps its keys and sign-ins itself, in `~/.gray`. While it has no model
+yet, opening a chat answers `-32000` (sign-in required), and the client can
+run `gray-acp --setup` in a terminal:
+
+1. Pick a provider, or give the address of your own server.
+2. Paste its key, which stays hidden, or finish its own sign-in.
+3. Pick the model for new chats.
+
+Gray checks the key and saves it, the same way `/models` does. Run it again to
+add another provider. Clients that cannot open a terminal say to run `gray`
+in one instead.
 
 ## The editor's MCP servers
 
@@ -67,6 +81,7 @@ cargo build --release          # binary: target/release/gray-acp
 # Point your ACP client at the binary, e.g. Zed settings:
 #   "agent_servers": { "gray": { "command": "/path/to/gray-acp" } }
 gray-acp                       # serve stdio (also: `serve`)
+gray-acp --setup               # sign in, in a terminal
 gray-acp manifest              # print the sidecar manifest JSON
 gray plugin check <repo-dir>   # conformance check via ./plugin.sh
 ```

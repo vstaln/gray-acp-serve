@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.23.1"
+dialoguer = { version = "0.12.1", default-features = false, features = ["fuzzy-select", "password"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rmcp = { version = "3.5", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest", "reqwest"] }
 serde_json = "1.0"
